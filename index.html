@@ -1,0 +1,146 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>NOC-5980 night shift handover</title>
+<style>
+:root{color-scheme:light dark;--bg:#eef2f4;--panel:#fff;--ink:#12242d;--mute:#5a707c;--line:#cbd7dd;--bad:#c92a45;--ok:#2e9e62;--warn:#d98200;--net:#14739b}
+@media(prefers-color-scheme:dark){:root{--bg:#0e1d25;--panel:#152a34;--ink:#e3eef3;--mute:#93adba;--line:#2c4753;--bad:#ff637a;--ok:#4cc98a;--warn:#ffb13d;--net:#57bfe6}}
+*{box-sizing:border-box}body{margin:0;padding:0 18px 30px;background:var(--bg);color:var(--ink);font:14px/1.45 "Segoe UI",system-ui,sans-serif}
+h1,h2{font-family:Bahnschrift,"Segoe UI",sans-serif;margin:8px 0}h2{font-size:18px}a{color:var(--net);margin-right:12px}
+section,.card{background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:12px;min-width:0}section{margin-top:14px;scroll-margin-top:90px}
+.row{display:flex;flex-wrap:wrap;gap:10px;align-items:center}.card b{display:block;font:24px Bahnschrift,"Segoe UI",sans-serif}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:16px}
+#filters{position:sticky;top:0;z-index:1;background:var(--bg);padding:8px 0}
+input,select,button{font:inherit;color:inherit;background:var(--panel);border:1px solid var(--line);border-radius:4px;padding:5px 8px}button{cursor:pointer}
+.scroll{overflow:auto;max-height:380px}table{width:100%;border-collapse:collapse}td,th{padding:4px 6px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top}
+th{position:sticky;top:0;background:var(--panel);cursor:pointer}tbody tr{cursor:pointer}tbody tr:hover{background:var(--bg)}
+canvas{display:block;width:100%}.line{height:130px}.cell{height:80px}.mute{color:var(--mute)}
+.meter{height:7px;background:var(--net);margin:1px 0 6px}#health{display:flex;height:14px;margin:8px 0}
+i{display:inline-block;width:10px;height:10px;margin:0 4px 0 10px}
+#tip{position:fixed;display:none;pointer-events:none;background:var(--ink);color:var(--bg);padding:3px 8px;border-radius:4px;font-size:12px;z-index:3}
+</style></head><body>
+<h1>Night shift handover, NOC-5980</h1>
+<div><a href="#s1">Overview</a><a href="#s3">Incidents</a><a href="#s4">Timeline</a><a href="#s5">Sleeping cells</a><a href="#s6">Traffic</a><a href="#s7">PRB</a><a href="#s9">Report</a></div>
+<div id="head" class="mute">Loading…</div>
+<section id="s1"><h2>Overview (whole network, 48 hours)</h2><div class="row" id="kpi"></div></section>
+<div class="row" id="filters">
+<input id="q" type="search" placeholder="Cell or site ID"><select id="cluster"></select><select id="vendor"></select>
+<label>From <select id="from"></select></label><label>to <select id="to"></select></label>
+<select id="type"><option value="">All incidents</option><option value="u">Unplanned</option><option value="p">Planned</option></select>
+<select id="avail"><option value="">All cells</option><option value="down">Had an outage</option><option value="rep">Repeated outages</option><option value="miss">Missing readings</option><option value="sleep">Sleeping suspects</option></select>
+<button id="reset">Reset</button></div>
+<section id="s2"><h2>Network health</h2><div class="row" id="hcards"></div><div id="health"></div>
+<div class="mute"><i style="background:var(--ok)"></i>available<i style="background:var(--bad)"></i>down<i style="background:#888"></i>missing (not counted as down)<i style="background:var(--warn)"></i>needs investigation</div></section>
+<section id="s3"><h2>Incidents <span id="count" class="mute"></span></h2><div class="mute">Three or more down intervals; overlaps on a site are merged. Click a row for charts.</div><div class="scroll"><table id="inc"></table></div></section>
+<section id="s5"><h2>Sleeping cell suspects</h2><div class="mute">Flagged when a cell is available, but carries under 5% of its traffic at the same time the day before (over 20 MB per 5 minutes) for 30 minutes or more. Quiet-every-night cells are not flagged.</div><div class="scroll"><table id="sleep"></table></div></section>
+<section><h2 id="title">Cell detail</h2><div id="why" class="mute">Click an incident, a suspect or a timeline row.</div><div class="scroll" id="charts"></div></section>
+<section id="s4"><h2>Cell timeline</h2><div class="row"><select id="mode"><option value="a">Colour by availability</option><option value="t">Colour by traffic</option></select><label>Row height <input type="range" id="zoom" min="3" max="14" value="4"></label>
+<span><i style="background:var(--ok)"></i>available<i style="background:var(--bad)"></i>down<i style="background:#8a63c9"></i>planned<i style="background:#888"></i>missing<i style="background:var(--warn)"></i>suspect<i style="background:#7a5a3c"></i>decommissioned</span></div><div class="scroll"><canvas id="map"></canvas></div></section>
+<section id="s6"><h2>Traffic</h2><canvas id="net" class="line"></canvas><div class="grid" id="traffic"></div></section>
+<section id="s7"><h2>PRB utilisation</h2><canvas id="load" class="line"></canvas><div class="grid" id="prbs"></div></section>
+<section id="s9"><h2>Handover report</h2><ul id="report"></ul><button id="json">Download JSON</button> <button id="csv">Download CSV</button></section>
+<div id="tip"></div>
+<script>
+const $=id=>document.getElementById(id), css=v=>getComputedStyle(document.documentElement).getPropertyValue(v).trim();
+const get=k=>fetch('/api/'+k).then(r=>r.json()).then(j=>j[k]);
+const sum=a=>a.reduce((t,v)=>t+(v||0),0), mean=a=>{const b=a.filter(v=>v!=null);return b.length?sum(b)/b.length:null}, f=(v,d=1)=>v==null?'n/a':v.toLocaleString(undefined,{maximumFractionDigits:d});
+const tip=(e,t)=>{const x=$('tip');x.style.display=t?'block':'none';x.textContent=t||'';x.style.left=Math.min(e.clientX+12,innerWidth-x.offsetWidth-8)+'px';x.style.top=e.clientY+14+'px'};
+const cards=(id,list)=>$(id).innerHTML=list.map(([v,l])=>`<div class="card"><b>${v}</b>${l}</div>`).join('');
+
+Promise.all(['summary','incidents','sleeping','map','series','prb','cells'].map(get)).then(([S,I,SL,M,V,P,C])=>{
+const ids=Object.keys(M).sort(), N=M[ids[0]].length, t0=Date.parse(S.start_ist.replace(' ','T')+'Z');
+const time=i=>new Date(t0+i*3e5).toISOString().slice(5,16).replace('T',' '), slot=s=>(Date.parse(s.replace(' ','T')+'Z')-t0)/3e5;
+I.sort((a,b)=>a.start_ist.localeCompare(b.start_ist)).forEach((i,k)=>Object.assign(i,{id:'INC-'+String(k+1).padStart(3,'0'),a:slot(i.start_ist),b:slot(i.end_ist),status:slot(i.end_ist)>=N?'Ongoing':'Resolved'}));
+const times={};I.forEach(i=>i.cells.forEach(c=>times[c]=(times[c]||0)+1));
+const planned=new Set();I.filter(i=>i.planned).forEach(i=>i.cells.forEach(c=>{for(let t=i.a;t<i.b;t++)planned.add(c+'|'+t)}));
+const offFrom=c=>S.decommissioned.includes(c)?M[c].replace(/\.+$/,'').length:N;
+const missing=(c,a,b)=>[...M[c].slice(a,Math.min(b,offFrom(c)))].filter(k=>k==='.').length;
+SL.forEach(s=>{const w=(o,d)=>o[s.cell].slice(s.from_slot-d,s.to_slot-d+1);
+  Object.assign(s,{site:C[s.cell][0],prb:mean(w(P,0)),base:mean(w(P,288))});
+  s.evidence=`Available, silent ${s.silent_intervals*5} min (${time(s.from_slot)} to ${time(s.to_slot+1).slice(6)}); other cells on site at ${s.neighbours_vs_yesterday==null?'n/a':Math.round(s.neighbours_vs_yesterday*100)+'%'} of the day before`});
+let F=ids,a=0,b=N,rows=[],picked=null,isort=['start_ist',1],ssort=['same_time_yesterday_gb',-1];
+const sorted=(list,[k,d])=>[...list].sort((x,y)=>d*(x[k]>y[k]?1:x[k]<y[k]?-1:0));
+
+function plot(cv,v,start,unit,shade){
+  const n=v.length,w=cv.width=cv.clientWidth,h=cv.height=cv.clientHeight,g=cv.getContext('2d'),max=Math.max(1,...v),X=i=>i*w/n;
+  if(shade){g.globalAlpha=.2;g.fillStyle=css('--bad');g.fillRect(X(shade[0]),0,Math.max(2,X(shade[1])-X(shade[0])),h);g.globalAlpha=1}
+  g.strokeStyle=css('--net');g.beginPath();v.forEach((y,i)=>{if(y==null)return;const py=h-14-y/max*(h-18);i&&v[i-1]!=null?g.lineTo(X(i),py):g.moveTo(X(i),py)});g.stroke();
+  g.fillStyle=css('--mute');g.font='10px sans-serif';for(let k=0;k<6;k++)g.fillText(time(start+Math.floor(n*k/6)),X(n*k/6),h-2);
+  cv.onmousemove=e=>{const i=Math.min(n-1,Math.floor(e.offsetX/w*n));tip(e,`${time(start+i)}: ${f(v[i])} ${unit}`)};cv.onmouseleave=e=>tip(e);
+}
+const bars=(title,list,unit)=>{const max=Math.max(1,...list.map(x=>x[1]));return `<div><b>${title}</b>`+list.map(([k,v])=>`<div>${k}: ${f(v)} ${unit}</div><div class="meter" style="width:${v/max*100}%"></div>`).join('')+'</div>'};
+const group=(k,val,agg)=>{const o={};F.forEach(c=>(o[C[c][k]]=o[C[c][k]]||[]).push(val(c)));return Object.entries(o).map(([n,v])=>[n,agg(v)]).filter(x=>x[1]!=null).sort((x,y)=>y[1]-x[1])};
+function pick(p){picked=p;if(!p)return;$('title').textContent=p.title;$('why').textContent=p.why+' Traffic in MB per 5 minutes; shading marks the event.';
+  $('charts').innerHTML=p.cells.map(c=>`<div>${c}</div><canvas class="cell"></canvas>`).join('');
+  $('charts').querySelectorAll('canvas').forEach((cv,k)=>plot(cv,V[p.cells[k]],0,'MB',p.shade))}
+
+function drawMap(){
+  const cv=$('map'),H=+$('zoom').value,L=64,top=14,w=cv.width=cv.clientWidth,g=cv.getContext('2d'),cw=(w-L)/(b-a),byTraffic=$('mode').value==='t';
+  cv.height=F.length*H+top+4;const shade={1:'#cfe3ee',2:'#9cc6dd',3:'#62a3c6',4:'#2f7da8',5:'#115479','0':'#e8f2f7'};
+  g.font='10px sans-serif';g.fillStyle=css('--mute');for(let k=0;k<6;k++)g.fillText(time(a+Math.floor((b-a)*k/6)),L+(w-L)*k/6,10);
+  let ly=0,last='';
+  F.forEach((c,r)=>{const y=top+r*H,end=offFrom(c);
+    for(let i=a;i<b;i++){const k=M[c][i];
+      g.fillStyle=i>=end?'#7a5a3c':k==='.'?'#888':k==='x'?(planned.has(c+'|'+i)?'#8a63c9':css('--bad')):SL.some(s=>s.cell===c&&i>=s.from_slot&&i<=s.to_slot)?css('--warn'):byTraffic?shade[k]||'#e8f2f7':css('--ok');
+      g.fillRect(L+(i-a)*cw,y,cw+.5,H-1)}
+    if(C[c][0]!==last&&y-ly>=11){ly=y;g.fillStyle=css('--ink');g.fillText(C[c][0],0,y+8)}last=C[c][0]});
+  const at=e=>({c:F[Math.floor((e.offsetY-top)/H)],i:a+Math.floor((e.offsetX-L)/cw)});
+  cv.onmousemove=e=>{const {c,i}=at(e);tip(e,c&&(i<a?c:`${c}, ${time(i)}: ${M[c][i]==='.'?'missing':M[c][i]==='x'?'down':f(V[c][i])+' MB'}`))};cv.onmouseleave=e=>tip(e);
+  cv.onclick=e=>{const {c}=at(e);if(c){pick({title:c,why:`${times[c]||0} incident(s) in 48 hours.`,cells:[c]});$('title').scrollIntoView({behavior:'smooth'})}};
+}
+
+function render(){
+  const q=$('q').value.trim().toUpperCase(),av=$('avail').value,type=$('type').value;
+  a=+$('from').value;b=Math.max(a+12,+$('to').value);b=Math.min(b,N);
+  F=ids.filter(c=>c.includes(q)&&(!$('cluster').value||C[c][1]===$('cluster').value)&&(!$('vendor').value||C[c][2]===$('vendor').value)
+    &&(!av||(av==='down'&&times[c])||(av==='rep'&&times[c]>1)||(av==='miss'&&missing(c,a,b))||(av==='sleep'&&SL.some(s=>s.cell===c))));
+  const set=new Set(F);
+  let up=0,down=0,gap=0;F.forEach(c=>{for(let i=a;i<Math.min(b,offFrom(c));i++){const k=M[c][i];k==='.'?gap++:k==='x'?down++:up++}});
+  const all=up+down+gap||1;
+  cards('hcards',[[F.length,'cells shown'],[F.filter(c=>!M[c].slice(a,b).includes('x')).length,'never down'],[F.filter(c=>M[c].slice(a,b).includes('x')).length,'had a down interval'],[F.filter(c=>missing(c,a,b)).length,'with missing readings'],[F.filter(c=>times[c]>1).length,'repeated outages'],[f(100*up/(up+down||1),3)+'%','availability of reported intervals']]);
+  $('health').innerHTML=[[up,'--ok'],[down,'--bad'],[gap,'--mute']].map(([n,c])=>`<div style="width:${n/all*100}%;min-width:${n?3:0}px;background:var(${c})"></div>`).join('');
+
+  rows=sorted(I.filter(i=>i.cells.some(c=>set.has(c))&&i.a<b&&i.b>a&&(!type||(type==='p')===i.planned)),isort);
+  $('count').textContent=`${rows.length} of ${I.length}`;
+  const th=list=>'<thead><tr>'+list.map(([k,l])=>`<th data-k="${k}">${l}`).join('')+'</thead>';
+  $('inc').innerHTML=th([['id','ID'],['site','Site'],['cells','Cells'],['start_ist','Start'],['end_ist','End'],['minutes','Minutes'],['planned','Class'],['ticket','Ticket'],['status','Status']])+'<tbody>'+rows.map(i=>`<tr><td>${i.id}<td>${i.site}<td>${i.cells.join(', ')}<td>${i.start_ist.slice(5)}<td>${i.end_ist.slice(5)}<td>${i.minutes}<td style="color:var(${i.planned?'--mute':'--bad'})">${i.planned?'Planned':'Unplanned'}<td>${i.ticket||''}<td>${i.status}`).join('');
+  const sus=sorted(SL.filter(s=>set.has(s.cell)&&s.from_slot<b&&s.to_slot>=a),ssort);
+  $('sleep').innerHTML=th([['cell','Cell'],['site','Site'],['','Availability'],['traffic_gb','Traffic GB'],['same_time_yesterday_gb','Baseline GB'],['prb','PRB now / before'],['','Evidence']])+'<tbody>'+sus.map(s=>`<tr data-c="${s.cell}"><td><b>${s.cell}</b><td>${s.site}<td>Available<td>${s.traffic_gb}<td>${s.same_time_yesterday_gb}<td>${f(s.prb)}% / ${f(s.base)}%<td>${s.evidence}`).join('');
+
+  const span=Array.from({length:b-a},(_,k)=>a+k), gb=c=>sum(V[c].slice(a,b))/1000, load=c=>mean(P[c].slice(a,b)), total=v=>sum(v);
+  plot($('net'),span.map(i=>sum(F.map(c=>V[c][i]))/1000),a,'GB');
+  $('traffic').innerHTML=bars('By cluster',group(1,gb,total),'GB')+bars('By vendor',group(2,gb,total),'GB')+bars('Top 10 sites',group(0,gb,total).slice(0,10),'GB')+bars('Top 10 cells',F.map(c=>[c,gb(c)]).sort((x,y)=>y[1]-x[1]).slice(0,10),'GB');
+  plot($('load'),span.map(i=>mean(F.map(c=>P[c][i]))),a,'% PRB');
+  const ranked=F.map(c=>[c,load(c)]).filter(x=>x[1]!=null).sort((x,y)=>y[1]-x[1]);
+  $('prbs').innerHTML=bars('By cluster',group(1,load,mean),'%')+bars('By vendor',group(2,load,mean),'%')+bars('Highest 10 cells',ranked.slice(0,10),'%')+bars('Lowest 10 cells',ranked.slice(-10).reverse(),'%');
+  drawMap();pick(picked);
+}
+
+const busy=ids.filter(c=>P[c].filter(v=>v>=90).length>=12), gaps=ids.filter(c=>missing(c,0,N)), un=I.filter(i=>!i.planned);
+const recent=un.filter(i=>i.a>=N-144);
+const notes=[`${I.length} incidents: ${un.length} unplanned, ${I.length-un.length} planned.`,
+  `Last 12 hours, unplanned: ${recent.map(i=>`${i.site} at ${i.start_ist.slice(11)} for ${i.minutes} min`).join('; ')||'none'}.`,
+  `Sleeping cell suspects: ${SL.map(s=>s.cell).join(', ')||'none'}.`,
+  `${gaps.length} cells have at least one missing reading.`,
+  `${busy.length} cells spent an hour or more in total at 90% PRB or higher${busy.length?': '+busy.slice(0,15).join(', ')+(busy.length>15?' and more':''):''}.`,
+  `${f(S.total_gb,2)} GB carried; mean PRB ${S.mean_prb}%. CHARLIE PRB is scaled by 100. ${S.decommissioned.length} cells are decommissioned.`];
+$('report').innerHTML=notes.map(n=>`<li>${n}`).join('');
+const save=(name,text,kind)=>{const l=document.createElement('a');l.href=URL.createObjectURL(new Blob([text],{type:kind}));l.download=name;l.click()};
+$('json').onclick=()=>save('handover.json',JSON.stringify({handover_ref:'NOC-5980',notes,summary:S,incidents:un.concat(I.filter(i=>i.planned)).map(({a,b,...i})=>i),sleeping:SL,high_prb_cells:busy,cells_with_missing_data:gaps},null,1),'application/json');
+$('csv').onclick=()=>save('handover.csv',[['type','id','site','cells','start','end','class','detail'],...I.map(i=>['incident',i.id,i.site,i.cells.join(' '),i.start_ist,i.end_ist,i.planned?'planned':'unplanned',i.ticket||'']),...SL.map(s=>['sleeping','',s.site,s.cell,s.start_ist,s.end_ist,'suspect',s.evidence])].map(r=>r.map(v=>`"${v}"`).join(',')).join('\n'),'text/csv');
+
+cards('kpi',[[ids.length,'total cells'],[N/12+' h','monitoring period'],[f(S.rows),'raw readings'],[f(S.clean_readings),'clean readings'],[f(S.total_gb,2),'GB carried'],[S.unplanned,'unplanned incidents'],[S.mean_prb+'%','average PRB'],[SL.length,'sleeping suspects']]);
+$('head').textContent=`Data from ${S.start_ist} IST. ${recent.length} unplanned incidents in the last 12 hours.`;
+const opts=(id,all,list)=>$(id).innerHTML=(all?`<option value="">${all}</option>`:'')+list.map(([v,l])=>`<option value="${v}">${l}</option>`).join('');
+for(const [id,k,all] of [['cluster',1,'All clusters'],['vendor',2,'All vendors']])opts(id,all,[...new Set(ids.map(c=>C[c][k]))].sort().map(x=>[x,x]));
+const hours=Array.from({length:N/12+1},(_,h)=>[h*12,time(h*12)]);opts('from','',hours.slice(0,-1));opts('to','',hours.slice(1));$('to').value=N;
+['cluster','vendor','from','to','type','avail'].forEach(id=>$(id).onchange=render);$('q').onchange=render;
+$('mode').onchange=$('zoom').oninput=drawMap;
+$('reset').onclick=()=>{['q','cluster','vendor','type','avail'].forEach(id=>$(id).value='');$('from').value=0;$('to').value=N;render()};
+for(const [id,get_] of [['inc',()=>isort],['sleep',()=>ssort]])$(id).onclick=e=>{const k=e.target.dataset.k,tr=e.target.closest('tbody tr');
+  if(k){const s=get_();s[1]=s[0]===k?-s[1]:1;s[0]=k;return render()}
+  if(!tr)return;
+  if(id==='inc'){const i=rows[tr.sectionRowIndex];pick({title:`${i.id}: ${i.site}`,why:`${i.start_ist} to ${i.end_ist}.`,cells:i.cells,shade:[i.a,i.b]})}
+  else{const s=SL.find(x=>x.cell===tr.dataset.c);pick({title:s.cell,why:s.evidence+'.',cells:ids.filter(c=>C[c][0]===s.site),shade:[s.from_slot,s.to_slot+1]})}
+  $('title').scrollIntoView({behavior:'smooth'})};
+addEventListener('resize',render);
+render();
+}).catch(err=>{console.error(err);$('head').textContent='Could not load data. Run pipeline.py again, then restart server.py.'});
+</script></body></html>
