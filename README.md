@@ -5,6 +5,36 @@ DGP1.eyJ2IjoxLCJyIjoiMjMyMTcwIiwibiI6IlNpZGRoaSBUcml2ZWRpIiwicyI6MTc5NzIyNjg0ODc
 
 Streams 48 hours of 5-minute counters for 480 cells and shows the next shift what broke, how much traffic was carried, and which cells look healthy but carry nothing.
 
+## Requirements and installation
+- Python 3.9 or newer
+- Git, to clone the repository
+- A modern web browser
+No third-party packages are needed, so there is nothing to `pip install`.
+
+    git clone https://github.com/YOUR-USERNAME/YOUR-REPO.git
+    cd YOUR-REPO
+    mkdir data
+
+Copy the four CSV files into `data/`.
+
+## Technology used
+| Part | Technology |
+| Pipeline | Python standard library: `multiprocessing`, `csv`, `zlib`, `datetime` |
+| Saved state and output | `pickle` (`state.pkl`), JSON (`out.json`) |
+| API and web server | `http.server` |
+| Console | HTML, CSS, JavaScript, Canvas (cell map), SVG (charts) |
+| Tests | `unittest` |
+
+## Project structure
+    pipeline.py      streams the feed, detects incidents and sleeping cells
+    apply_late.py    merges the late rows
+    server.py        serves the API and console
+    index.html       console page
+    audit.py         checks the data against the dictionary and rules
+    bench.py         measures rows per second
+    tests/           unit tests
+    data/            input CSVs (not committed)
+
 ## Run
 Python 3.9 or newer, no extra packages. Put `cells.csv`, `maintenance.csv`, `kpi_5min.csv` and `kpi_late.csv` in `data/`.
 
@@ -13,13 +43,11 @@ Python 3.9 or newer, no extra packages. Put `cells.csv`, `maintenance.csv`, `kpi
     python server.py                               # http://localhost:8000
 
 Other tools:
-
     python audit.py data                  # checks the data against the dictionary and rules
     python bench.py data                  # rows per second with 1 and 4 workers
     python -m unittest discover tests     # small made-up data with known answers
 
 On Linux or macOS use `python3`.
-
 API: `/api/summary`, `/api/incidents`, `/api/sleeping`, `/api/map`, `/api/series`, `/api/prb`, `/api/cells`, `/api/near_misses`. All JSON replies, errors included, carry `handover_ref`.
 
 ## How it works
